@@ -10,6 +10,7 @@ Type=simple
 ExecStart={{ victorialogs_install_dir }}/victoria-logs-prod \
     -storageDataPath={{ victorialogs_data_dir }} \
     -httpListenAddr={{ victorialogs_http_listen_addr }} \
+    -syslog.listenAddr.udp={{ victorialogs_syslog_udp_listen_addr }} \
     -retentionPeriod={{ victorialogs_retention_period }} \
     -retention.maxDiskUsagePercent={{ victorialogs_max_disk_usage_percent }} \
     -tls=true \

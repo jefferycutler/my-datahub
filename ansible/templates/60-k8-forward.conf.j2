@@ -1,0 +1,112 @@
+# Ansible-managed: Forward K3s logs to VictoriaLogs
+# Sends container, K3s service and containerd logs over UDP syslog to
+# {{ victorialogs_syslog_host }}:{{ victorialogs_syslog_port }}
+#
+# Container and containerd file inputs use their own rulesets, so they never
+# reach local syslog files or the 50-forward.conf relay (Kafka path). K3s
+# service lines arrive through journald and are copied: local files and the
+# relay still handle them as before. UDP is lossy by design: logs are
+# dropped if VictoriaLogs is unreachable.
+#
+# Container fields: hostname = node, app_name = container, proc_id = pod,
+# plus namespace and stream as structured data.
+# K3s and containerd: hostname = node, app_name = k3s or containerd, with
+# the severity taken from the log text.
+
+module(load="imfile")
+
+template(name="k8s_victorialogs" type="string"
+         string="<134>1 %$.ts% %$myhostname% %$.container% %$.pod% - [k8s@32473 namespace=\"%$.namespace%\" stream=\"%$.stream%\"] %$.log%")
+
+ruleset(name="k8s_containers") {
+    # File name: <pod>_<namespace>_<container>-<64 hex id>.log
+    set $.file = re_extract($!metadata!filename, '([^/]+)[.]log$', 0, 1, "unknown");
+    set $.pod = field($.file, "_", 1);
+    set $.namespace = field($.file, "_", 2);
+    set $.container = re_extract(field($.file, "_", 3), '^(.+)-[0-9a-f]{64}$', 0, 1, "unknown");
+
+    # CRI log line: <timestamp> <stdout|stderr> <P|F> <message>
+    set $.ts = field($msg, 32, 1);
+    set $.stream = field($msg, 32, 2);
+    set $.log = re_extract($msg, '^[^ ]+ [^ ]+ [^ ]+ (.*)$', 0, 1, "");
+
+    action(type="omfwd"
+           name="forward_to_victorialogs"
+           target="{{ victorialogs_syslog_host }}"
+           port="{{ victorialogs_syslog_port }}"
+           protocol="udp"
+           template="k8s_victorialogs"
+    )
+    stop
+}
+
+# freshStartTail: on first run, skip the existing backlog
+input(type="imfile"
+      file="/var/log/containers/*.log"
+      tag="k8s:"
+      ruleset="k8s_containers"
+      addMetadata="on"
+      freshStartTail="on"
+      reopenOnTruncate="on"
+      persistStateInterval="200"
+)
+
+# ---------------------------------------------------------------------------
+# K3s service (API server, scheduler, controller manager, kubelet).
+# Logged as "k3s" on both servers and agents. journald tags every line info,
+# so derive the severity from klog (E0101, W0101) or level= text.
+# PRI is local0 (128) + severity.
+# ---------------------------------------------------------------------------
+template(name="k3s_victorialogs" type="string"
+         string="<%$.pri%>1 %timereported:::date-rfc3339% %$myhostname% k3s - - - %$.log%")
+
+if $programname == "k3s" then {
+    set $.log = ltrim($msg);
+    set $.pri = "134";
+    if re_match($.log, '^[EF][0-9]{4} |level=(error|fatal)') then {
+        set $.pri = "131";
+    } else if re_match($.log, '^W[0-9]{4} |level=warn') then {
+        set $.pri = "132";
+    }
+    action(type="omfwd"
+           name="forward_k3s_to_victorialogs"
+           target="{{ victorialogs_syslog_host }}"
+           port="{{ victorialogs_syslog_port }}"
+           protocol="udp"
+           template="k3s_victorialogs"
+    )
+}
+
+# ---------------------------------------------------------------------------
+# containerd (its own file, not in journald)
+# Line format: time="<timestamp>" level=<level> msg="..."
+# ---------------------------------------------------------------------------
+template(name="containerd_victorialogs" type="string"
+         string="<%$.pri%>1 %$.ts% %$myhostname% containerd - - - %msg%")
+
+ruleset(name="k3s_containerd") {
+    set $.ts = re_extract($msg, '^time="([^"]+)"', 0, 1, "-");
+    set $.pri = "134";
+    if re_match($msg, '^time="[^"]+" level=(error|fatal|panic)') then {
+        set $.pri = "131";
+    } else if re_match($msg, '^time="[^"]+" level=warn') then {
+        set $.pri = "132";
+    }
+    action(type="omfwd"
+           name="forward_containerd_to_victorialogs"
+           target="{{ victorialogs_syslog_host }}"
+           port="{{ victorialogs_syslog_port }}"
+           protocol="udp"
+           template="containerd_victorialogs"
+    )
+    stop
+}
+
+input(type="imfile"
+      file="/var/lib/rancher/k3s/agent/containerd/containerd.log"
+      tag="containerd:"
+      ruleset="k3s_containerd"
+      freshStartTail="on"
+      reopenOnTruncate="on"
+      persistStateInterval="200"
+)

@@ -5,6 +5,8 @@
 # Ansible playbook to deploy rsyslog forwarding configuration on all nodes
 # except the load balancers themselves (which are the destination).
 # Forwards security-relevant logs to the HAProxy syslog VIP on port 514.
+# Nodes in the k8s group also send container, K3s and containerd logs to
+# VictoriaLogs (UDP 5140).
 #################################################################################
 - name: Deploy rsyslog forwarding configuration
   hosts: all:!lb
@@ -13,6 +15,8 @@
 
   vars:
     syslog_shared_ip: "192.168.30.101"
+    victorialogs_syslog_host: "192.168.30.19"
+    victorialogs_syslog_port: 5140
 
   tasks:
     - name: Ensure rsyslog is installed
@@ -37,6 +41,16 @@
         owner: root
         group: root
         mode: '0644'
+      notify: restart rsyslog
+
+    - name: Deploy k8s container log forwarding config
+      ansible.builtin.template:
+        src: templates/60-k8-forward.conf.j2
+        dest: /etc/rsyslog.d/60-k8-forward.conf
+        owner: root
+        group: root
+        mode: '0644'
+      when: "'k8s' in group_names"
       notify: restart rsyslog
 
     - name: Ensure rsyslog is started and enabled

@@ -35,10 +35,14 @@
     # (not yet decided - Fluent Bit->VictoriaLogs wiring is a later
     # phase) turning out larger than 12M of data fits on this disk.
     victorialogs_max_disk_usage_percent: 80
-    # Single shared HTTP Basic Auth credential - gates the whole server
-    # (vmui browsing AND /insert/* ingestion alike; VictoriaLogs has no
-    # per-path auth). victorialogs_user/victorialogs_pw come from
-    # secrets.yaml. A future log shipper needs this same credential.
+    # Plain syslog over UDP. No TLS or auth: the HTTP Basic Auth
+    # below does not apply to this port.
+    victorialogs_syslog_udp_port: 5140
+    victorialogs_syslog_udp_listen_addr: ":{{ victorialogs_syslog_udp_port }}"
+    # Single shared HTTP Basic Auth credential - gates the whole HTTP
+    # server (vmui browsing AND /insert/* ingestion alike; VictoriaLogs
+    # has no per-path auth). victorialogs_user/victorialogs_pw come from
+    # secrets.yaml. An HTTP log shipper needs this same credential.
     victorialogs_tls_dir: /etc/victorialogs/tls
     victorialogs_tls_key: "{{ victorialogs_tls_dir }}/victorialogs.key"
     victorialogs_tls_csr: "{{ victorialogs_tls_dir }}/victorialogs.csr"
@@ -173,6 +177,19 @@
         host: 127.0.0.1
         port: "{{ victorialogs_http_port }}"
         timeout: 60
+
+    # Apply any pending restart now so the check below sees the new config
+    - name: Flush handlers
+      ansible.builtin.meta: flush_handlers
+
+    # wait_for only tests TCP, so check the UDP socket with ss
+    - name: Verify VictoriaLogs is listening for syslog on UDP
+      ansible.builtin.shell: "ss -lun | grep -q ':{{ victorialogs_syslog_udp_port }} '"
+      register: victorialogs_udp_check
+      until: victorialogs_udp_check.rc == 0
+      retries: 12
+      delay: 5
+      changed_when: false
 
   handlers:
     - name: restart victorialogs
