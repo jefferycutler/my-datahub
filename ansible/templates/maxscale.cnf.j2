@@ -23,6 +23,14 @@
 #    keepalived VIP in front of it only needs to check "is maxscale up",
 #    not "which backend is primary" — that's the whole point of fronting
 #    MaxScale instead of mariadb directly.
+#  * Active/passive, NOT a read/write split: the service uses readconnroute
+#    with router_options=master, so every query (reads and writes) goes to
+#    the current primary and the replica only replicates.  It previously
+#    used readwritesplit, which sent autocommit reads to the replica —
+#    an app that reads its own writes immediately (Grafana's startup
+#    migrations) saw stale data from the lagging replica and corrupted its
+#    own schema.  The service/listener names are kept as "RW-Split-*" only
+#    so existing maxctrl commands and docs don't break.
 #  * Ports are swapped from the pre-MaxScale default: the listener below
 #    binds maxscale_port (3306) — the same port Airflow/Photoprism already
 #    use, unchanged — while the [server] stanzas below point at
@@ -60,7 +68,8 @@ cooperative_monitoring_locks=majority_of_running
 
 [RW-Split-Service]
 type=service
-router=readwritesplit
+router=readconnroute
+router_options=master
 servers={{ groups['databases'] | join(',') }}
 user={{ maxscale_service_user }}
 password={{ maxscale_service_pw }}

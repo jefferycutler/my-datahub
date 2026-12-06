@@ -112,6 +112,25 @@ Two-stage syslog handling:
 A Fluent Bit pod (`k8s/fluentbit-etl/syslog/bq-writer/`) consumes that topic
 and writes to BigQuery `cutlernet-datahub.privatena2.syslog_events`.
 
+### Grafana (deployed 2026-12-06)
+
+Helm chart `grafana-community/grafana` 14.7.1 (Grafana 13.3.2 — the old
+`grafana/grafana` chart is deprecated), namespace `grafana`, values in
+`k8s/charts/grafana/values.yaml`, UI at `https://grafana.k8spr.area51`
+(Traefik ingress). **Helm only, no Ansible involvement.**
+
+- Grafana's own state lives in MariaDB, schema `grafana` via the VIP, user
+  `gf` (created manually) — no PVC, pod is stateless.
+  `deploymentStrategy: Recreate` so two pods never run migrations at once.
+- Provisioned datasources (`editable: false`): **VictoriaLogs**
+  (`https://192.168.30.19:9428`, self-signed cert skipped, basic auth with
+  `vladmin` — VictoriaLogs has only one HTTP credential, so Grafana can
+  also hit `/insert/*`; `vmauth` in front would fix that if it ever
+  matters) and **MariaDB** (read-only user, created manually).
+- All credentials in Secret `grafana-secrets` (created by hand from
+  prompted input, see `k8s/README.MD`), surfaced as env vars and referenced
+  from the datasource provisioning as `$__env{...}`.
+
 ### Environmental sensors
 
 ESP32/SHT15 sensors POST JSON to TCP 25000 on the K3s ingress VIP. HAProxy
@@ -190,11 +209,29 @@ actually primary.
 - **Ports are swapped** so existing application connection strings
   (Airflow, Photoprism — both hardcode `host:3306`) never have to change:
   `maxscale_port` (3306) is MaxScale's RW-Split-Listener — what every
-  client connects to, always role-aware, routing reads to the replica and
-  writes/transactions to the real primary. `mariadb_port` (3307) is the
+  client connects to, always role-aware, sending **all** queries to the
+  current primary. `mariadb_port` (3307) is the
   actual `mariadbd` process — direct, not role-aware, used only for
   inter-node replication and MaxScale's own backend connections, never by
   applications.
+- **Active/passive, not a read/write split.** `RW-Split-Service` uses
+  `router=readconnroute` + `router_options=master` (changed 2026-12-06 from
+  `readwritesplit`; the "RW-Split-*" names were kept so `maxctrl` commands
+  don't break). The replica receives no client queries — it only
+  replicates and waits to be promoted. See the Grafana gotcha below for why
+  `readwritesplit` was dropped.
+- **MaxScale authenticates clients itself**, from a cached copy of
+  `mysql.user` (loaded via `maxscale_service_user`) — it terminates the
+  client handshake, so MariaDB can't verify it directly — then logs in to
+  the backend with the same credentials, so the account's host part must
+  match both the client IP and the MaxScale hosts' IPs (`192.168.30.%` or
+  `%`). If a new user's login fails via the VIP but works directly on
+  `:3307`, force a cache reload on both hosts: `ansible databases -i
+  inventory.pr.yaml -b -m ansible.builtin.command -a "maxctrl reload
+  service RW-Split-Service"`.
+- Newer `mariadb` CLI clients (11.4+) require TLS by default; MaxScale's
+  listener has none, so add `--skip-ssl` for manual testing (`ERROR 2026
+  ... SSL is required, but the server does not support it`).
 - **MariaDB-Monitor (mariadbmon)** handles `auto_failover`/`auto_rejoin`
   automatically; `enforce_writable_master`/`enforce_read_only_slaves` keep
   `read_only` correct on both sides even across a plain `mariadb` restart.
@@ -306,6 +343,23 @@ actually primary.
   assume feature parity across hosts without checking the version first —
   see the area51nas1 hardware migration note above for a concrete case
   where this caused confusion.
+
+- **MaxScale `readwritesplit` corrupted Grafana's schema on first start
+  (2026-12-06).** Grafana 13 bootstraps an empty DB from a built-in
+  snapshot (~100 tables + 846 `migration_log` rows stamped `2022-01-01`,
+  in ~2 s), then immediately re-reads `migration_log`. `readwritesplit`
+  sent that autocommit read to the lagging replica, so Grafana saw
+  migrations as not done and re-ran old ones on the primary — renaming the
+  correct `user` table to `user_v1` and creating a stale 15-column `user`.
+  Every later start then skipped all migrations and crash-looped on
+  `Error 1054: Unknown column 'uid'`. Redeploying the pod can't fix this;
+  the schema must be emptied. Fixed for good by switching MaxScale to
+  active/passive (`readconnroute` master, see MaxScale section above).
+  Signature to recognise it: rows in `migration_log` with today's
+  timestamp whose `migration_id` is an ancient one like `create user
+  table` / `Rename table user to user_v1 - v1`. Any app that reads its own
+  writes immediately is exposed to the same thing if a read/write split is
+  ever reintroduced.
 
 ## Pre-Ansible bootstrap scripts
 

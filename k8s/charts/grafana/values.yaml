@@ -1,0 +1,105 @@
+# Values for grafana helm chart
+# repo: https://grafana-community.github.io/helm-charts  (chart grafana-community/grafana 14.x)
+# (the old grafana/grafana chart at grafana.github.io is deprecated)
+#
+# Grafana's own state (users, dashboards, alert state) lives in MariaDB —
+# schema `grafana` behind the MaxScale VIP — so the pod is stateless and can
+# land on any node. DB + users are created manually (see README.MD).
+#
+# All credentials come from the Kubernetes Secret "grafana-secrets" (never
+# committed), surfaced as env vars via envFromSecret:
+#   admin-user / admin-password   Grafana admin login
+#   GF_DATABASE_USER / _PASSWORD  Grafana config-DB user (gf, ALL on grafana.*)
+#   MARIADB_RO_USER / _PW         read-only datasource user
+#   VICTORIALOGS_USER / _PW       VictoriaLogs HTTP Basic Auth
+# See README.MD for the command that creates the Secret.
+
+replicas: 1
+
+# Recreate, not RollingUpdate: never let two pods run DB migrations against
+# the shared MariaDB schema at the same time (a rollout with a crash-looping
+# old pod did exactly that and left the schema inconsistent).
+deploymentStrategy:
+  type: Recreate
+
+admin:
+  existingSecret: grafana-secrets
+  userKey: admin-user
+  passwordKey: admin-password
+
+envFromSecret: grafana-secrets
+
+# Stateless — config store is MariaDB, dashboards/datasources are provisioned.
+persistence:
+  enabled: false
+
+plugins:
+  - victoriametrics-logs-datasource
+
+grafana.ini:
+  server:
+    domain: grafana.k8spr.area51
+    root_url: https://grafana.k8spr.area51/
+  database:
+    # user/password come from GF_DATABASE_USER / GF_DATABASE_PASSWORD env.
+    type: mysql
+    host: 192.168.30.15:3306
+    name: grafana
+  analytics:
+    reporting_enabled: false
+    check_for_updates: false
+  users:
+    allow_sign_up: false
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      # VictoriaLogs on viclog — HTTPS with a self-signed cert, Basic Auth.
+      - name: VictoriaLogs
+        uid: victorialogs
+        type: victoriametrics-logs-datasource
+        access: proxy
+        url: https://192.168.30.19:9428
+        isDefault: true
+        basicAuth: true
+        basicAuthUser: $__env{VICTORIALOGS_USER}
+        jsonData:
+          tlsSkipVerify: true
+        secureJsonData:
+          basicAuthPassword: $__env{VICTORIALOGS_PW}
+        editable: false
+
+      # MariaDB via the MaxScale VIP — read-only user, table-level grants on
+      # Airflow run-history tables only (see README.MD).
+      - name: MariaDB
+        uid: mariadb
+        type: mysql
+        access: proxy
+        url: 192.168.30.15:3306
+        user: $__env{MARIADB_RO_USER}
+        jsonData:
+          database: airflow
+          maxOpenConns: 5
+          maxIdleConns: 2
+        secureJsonData:
+          password: $__env{MARIADB_RO_PW}
+        editable: false
+
+ingress:
+  enabled: true
+  ingressClassName: traefik
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  hosts:
+    - grafana.k8spr.area51
+    - grafana.k8spr
+  path: /
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
