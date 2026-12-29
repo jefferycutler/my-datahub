@@ -92,3 +92,35 @@ Troubleshooting: if the pod crash-loops with `Error 1054: Unknown column 'uid'`,
 the `grafana` schema is inconsistent (see the Grafana gotcha in CLAUDE.md).
 Redeploying will not fix it: scale to 0, drop all tables in `grafana`, scale
 to 1.
+
+# cert-manager
+
+Single Let's Encrypt (DNS-01, Cloud DNS zone `jeffdoesdata-ca`) client for
+every lab certificate. Values in `k8s/charts/cert-manager/values.yaml`,
+issuers in `k8s/charts/cert-manager/clusterissuers.yaml`. GCP side (zone,
+records, SA `acme-certmanager`) is in `gcp/terraform/dns.tf`.
+
+1. Create the namespace and the SA key Secret. The key goes straight from
+   gcloud into the Secret and is never printed or written to disk:
+```bash
+kubectl create namespace cert-manager
+set -o pipefail
+gcloud iam service-accounts keys create - \
+    --iam-account acme-certmanager@cutlernet-datahub.iam.gserviceaccount.com \
+    --project cutlernet-datahub 2>/dev/null \
+  | kubectl -n cert-manager create secret generic clouddns-acme-sa \
+    --from-file=key.json=/dev/stdin
+```
+   Then delete any older key for the SA in GCP (IAM → Service accounts →
+   acme-certmanager → Keys).
+2. Install:
+```bash
+helm repo add jetstack https://charts.jetstack.io
+helm repo update jetstack
+helm upgrade --install cert-manager jetstack/cert-manager --version v1.22.0 \
+    -n cert-manager -f k8s/charts/cert-manager/values.yaml --wait
+```
+3. Issuers:
+```bash
+kubectl apply -f k8s/charts/cert-manager/clusterissuers.yaml
+```

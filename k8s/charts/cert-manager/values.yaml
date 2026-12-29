@@ -1,0 +1,41 @@
+# Values for cert-manager helm chart
+# repo: https://charts.jetstack.io  (chart jetstack/cert-manager v1.22.x)
+#
+# Single ACME client for every lab certificate: cluster ingress
+# (*.k8s.lab.jeffdoesdata.ca) plus nas1/nas2/zbx01, whose certs are stored
+# here as Secrets and pushed to the hosts by a separate job.
+#
+# Let's Encrypt DNS-01 against Cloud DNS zone jeffdoesdata-ca, using GCP SA
+# acme-certmanager (gcp/terraform/dns.tf).  Its key lives in Secret
+# "clouddns-acme-sa" (key.json) in this namespace — created by hand from
+# gcloud, never committed (see README.MD).  ClusterIssuers are in
+# clusterissuers.yaml next to this file.
+
+crds:
+  enabled: true
+  # Keep CRDs (and so every Certificate/Issuer) on helm uninstall.
+  keep: true
+
+# Two controllers for node failure; only the leader acts.
+replicaCount: 2
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Check _acme-challenge propagation against public resolvers, not the
+# cluster's own DNS path.
+dns01RecursiveNameservers: "8.8.8.8:53,1.1.1.1:53"
+dns01RecursiveNameserversOnly: true
+
+webhook:
+  replicaCount: 2
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

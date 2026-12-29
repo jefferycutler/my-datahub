@@ -419,12 +419,63 @@ layer.
 
 ### When editing Terraform / GCP
 
-- Backend is GCS bucket `cutlernet-datahub-tf-state`. State is shared; don't
-  run `terraform apply` locally — Cloud Build does it on commit to `main`
-  (see `gcp/cloudbuild.yaml`).
+- Backend is GCS bucket `cutlernet-datahub-tf-state` (versioned, created by
+  hand 2026-12-28 — Terraform had never been applied before then).
+- **No Cloud Build trigger exists.** `gcp/cloudbuild.yaml` is a template for
+  later; Terraform is run locally from the dev station via the
+  `hashicorp/terraform:1.17.3` container with the user's gcloud ADC
+  mounted read-only. Always `plan -out=tfplan`, show it, and apply that
+  saved plan only after explicit approval.
+- Never create SA keys in Terraform (they land in plaintext in state);
+  create with gcloud and pipe straight to the destination.
 - Project ID: `cutlernet-datahub`. Region: `northamerica-northeast2`.
 
 ## Current work in progress
+
+### Let's Encrypt certificates — nas1 done (2026-12-28)
+
+Domain `jeffdoesdata.ca` (registrar Porkbun, NS delegated to Cloud DNS zone
+`jeffdoesdata-ca`, managed in `gcp/terraform/dns.tf` with
+`prevent_destroy`). Lab names live under `*.lab.jeffdoesdata.ca` as
+**public A records pointing at private IPs** — works on every LAN device
+incl. phones, no hosts files or LAN DNS server needed (internal IPs are
+already public via this repo). CAA allows only Let's Encrypt.
+
+- **cert-manager is the single ACME client** for every cert, cluster and
+  non-cluster (Helm `jetstack/cert-manager` v1.22.0, values + ClusterIssuers
+  in `k8s/charts/cert-manager/`, rebuild steps in `k8s/README.MD`). DNS-01
+  via GCP SA `acme-certmanager` (zone-scoped `dns.admin`), key in Secret
+  `cert-manager/clouddns-acme-sa`. Issuers `letsencrypt-staging` /
+  `letsencrypt-prod` — test new certs on staging first.
+- Certs for hosts outside the cluster live in namespace `lab-certs`
+  (`k8s/certs/`). `nas1` cert covers `nas1.lab` + `photos.lab`, ECDSA P-256.
+- **nas1:** cert imported by hand in the TrueNAS UI as `nas1-le-20261229`,
+  used by the TrueNAS UI (`https://nas1.lab.jeffdoesdata.ca`) and the
+  PhotoPrism app (`https://photos.lab.jeffdoesdata.ca:20800`, app Site URL
+  set to match). Verified from Firefox, the in-app browser and phones.
+- Let's Encrypt lifetimes: 90 days now, 64 from 2027-02-10, 45 from
+  2028-02-16. LE certs are **server-auth only** (client-auth EKU ended
+  2026), so no mTLS with them. Manual renewal is not an option.
+
+**Still to do**
+1. nas2 (`192.168.30.8`, TrueNAS 25.04 — check its UI separately): DNS
+   record, Certificate, import.
+2. zbx01 (`192.168.30.11`) Zabbix web front end.
+3. K3s ingress: wildcard `*.k8s.lab.jeffdoesdata.ca` as Traefik default
+   cert (Grafana, Airflow, Kafka UI).
+4. Push job for renewals (nas1 cert expires 2027-03-29): daily Airflow DAG
+   that detects a changed Secret in `lab-certs` and pushes it — TrueNAS via
+   its JSON-RPC WebSocket API with an API key (old REST API is deprecated;
+   verify on 25.10), zbx01 via copy + nginx reload. Credentials in K8s
+   Secrets mounted into the task pod, **never Airflow Connections**
+   (`mcp_ro` can read `airflow.connection`).
+5. Future: give PhotoPrism its own IP (TrueNAS interface alias, UI bound
+   to `.9` only, app on `<alias>:443`) to drop `:20800`. Deferred.
+6. Non-HTTPS TLS (MariaDB/MaxScale, Kafka, rsyslog) deliberately deferred;
+   firewall rules between home-LAN zones (`192.168.10.*`, `192.168.40.*`)
+   and the lab zone come first.
+7. Harbor is decommissioned (Terraform refs removed); leftover refs in
+   `ansible/inventory.np.yaml` and this file still to clean up.
 
 ### area51nas1 hardware migration — done (2026-11-15)
 
@@ -624,14 +675,11 @@ infrastructure** as the authorization server instead of writing our own
 
 ### Next up
 
-- `Setup_VictoriaLogs.yaml` playbook to deploy VictoriaLogs to a VM on the
-  TrueNAS host — log sink for free-text search, chosen over Loki (no UI
-  without Grafana) and Splunk Free (no auth, 500 MB/day, x86 only).
-  Single Go binary, local disk only (no object store); data path wants a
-  block device (TrueNAS zvol over iSCSI), never an NFS/SMB export. Being
-  trialled manually on a VirtualBox VM first; a `logs` inventory group and
-  `tvl01` host get added when the playbook is written. BigQuery stays the
-  archive; k8s pod logs via a Fluent Bit DaemonSet are a later phase.
+- GCP service-account key rotation, human-triggered (Ansible playbook or
+  local Terraform/script, run from the dev station): create a new key for
+  an SA, pipe it straight into its destination (e.g. K8s Secret
+  `cert-manager/clouddns-acme-sa` for `acme-certmanager`), verify, then
+  delete the old key. Never prints the key.
 - add more monthly data sets from StatsCan as Airflow DAG's in same way we did
   CPI data
 - ArgoCD for GitOps sync from `k8s/`.
