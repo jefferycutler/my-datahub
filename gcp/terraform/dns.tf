@@ -45,6 +45,7 @@ locals {
   lab_a_records = {
     "nas1"   = "192.168.30.9" # area51nas1 TrueNAS web UI
     "photos" = "192.168.30.9" # PhotoPrism TrueNAS app on area51nas1 (:20800)
+    "nas2"   = "192.168.30.8" # area51nas2 TrueNAS web UI
   }
 }
 

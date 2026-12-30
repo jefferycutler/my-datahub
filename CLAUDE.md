@@ -344,6 +344,16 @@ actually primary.
   see the area51nas1 hardware migration note above for a concrete case
   where this caused confusion.
 
+- **area51nas2 hangs at boot on TrueNAS 25.10 (2026-12-29).** The upgrade
+  from 25.04 froze right after GRUB on a hardware probe message. Rolled
+  back by picking the 25.04 boot environment in GRUB, update train set
+  back to Fangtooth (25.04). Cause not found; untested guesses are the
+  `amdgpu` display handoff on the 2200G APU (try `nomodeset`, and ping the
+  box to see if only the display froze) or an old motherboard BIOS/AGESA
+  with the newer kernel. Parked; nas2 stays on 25.04 for now. Never accept
+  the ZFS pool feature upgrade on nas2 while a rollback to 25.04 may be
+  needed.
+
 - **MaxScale `readwritesplit` corrupted Grafana's schema on first start
   (2026-12-06).** Grafana 13 bootstraps an empty DB from a built-in
   snapshot (~100 tables + 846 `migration_log` rows stamped `2022-01-01`,
@@ -432,7 +442,7 @@ layer.
 
 ## Current work in progress
 
-### Let's Encrypt certificates — nas1 done (2026-12-28)
+### Let's Encrypt certificates — nas1 and nas2 done (2026-12-29)
 
 Domain `jeffdoesdata.ca` (registrar Porkbun, NS delegated to Cloud DNS zone
 `jeffdoesdata-ca`, managed in `gcp/terraform/dns.tf` with
@@ -448,33 +458,38 @@ already public via this repo). CAA allows only Let's Encrypt.
   `cert-manager/clouddns-acme-sa`. Issuers `letsencrypt-staging` /
   `letsencrypt-prod` — test new certs on staging first.
 - Certs for hosts outside the cluster live in namespace `lab-certs`
-  (`k8s/certs/`). `nas1` cert covers `nas1.lab` + `photos.lab`, ECDSA P-256.
+  (`k8s/certs/`). `nas1` cert covers `nas1.lab` + `photos.lab`; `nas2`
+  cert covers `nas2.lab` only. All ECDSA P-256.
 - **nas1:** cert imported by hand in the TrueNAS UI as `nas1-le-20261229`,
   used by the TrueNAS UI (`https://nas1.lab.jeffdoesdata.ca`) and the
   PhotoPrism app (`https://photos.lab.jeffdoesdata.ca:20800`, app Site URL
   set to match). Verified from Firefox, the in-app browser and phones.
+- **nas2:** (TrueNAS 25.04) imported by hand as `nas2-ssl-exp-2027-03-29`
+  via Credentials → Certificates → Add → Import Certificate (not the
+  Certificate Authorities card — nothing goes in a trust store), used by
+  the TrueNAS UI (`https://nas2.lab.jeffdoesdata.ca`). `tls.crt` holds 4
+  PEM blocks (leaf, YE1, Root YE, ISRG Root X2 cross-sign) — paste all.
 - Let's Encrypt lifetimes: 90 days now, 64 from 2027-02-10, 45 from
   2028-02-16. LE certs are **server-auth only** (client-auth EKU ended
   2026), so no mTLS with them. Manual renewal is not an option.
 
 **Still to do**
-1. nas2 (`192.168.30.8`, TrueNAS 25.04 — check its UI separately): DNS
-   record, Certificate, import.
-2. zbx01 (`192.168.30.11`) Zabbix web front end.
-3. K3s ingress: wildcard `*.k8s.lab.jeffdoesdata.ca` as Traefik default
+1. zbx01 (`192.168.30.11`) Zabbix web front end.
+2. K3s ingress: wildcard `*.k8s.lab.jeffdoesdata.ca` as Traefik default
    cert (Grafana, Airflow, Kafka UI).
-4. Push job for renewals (nas1 cert expires 2027-03-29): daily Airflow DAG
+3. Push job for renewals (nas1 and nas2 certs expire 2027-03-29;
+   cert-manager renews ~late Feb 2027): daily Airflow DAG
    that detects a changed Secret in `lab-certs` and pushes it — TrueNAS via
    its JSON-RPC WebSocket API with an API key (old REST API is deprecated;
-   verify on 25.10), zbx01 via copy + nginx reload. Credentials in K8s
+   verify on both 25.04 and 25.10), zbx01 via copy + nginx reload. Credentials in K8s
    Secrets mounted into the task pod, **never Airflow Connections**
    (`mcp_ro` can read `airflow.connection`).
-5. Future: give PhotoPrism its own IP (TrueNAS interface alias, UI bound
+4. Future: give PhotoPrism its own IP (TrueNAS interface alias, UI bound
    to `.9` only, app on `<alias>:443`) to drop `:20800`. Deferred.
-6. Non-HTTPS TLS (MariaDB/MaxScale, Kafka, rsyslog) deliberately deferred;
+5. Non-HTTPS TLS (MariaDB/MaxScale, Kafka, rsyslog) deliberately deferred;
    firewall rules between home-LAN zones (`192.168.10.*`, `192.168.40.*`)
    and the lab zone come first.
-7. Harbor is decommissioned (Terraform refs removed); leftover refs in
+6. Harbor is decommissioned (Terraform refs removed); leftover refs in
    `ansible/inventory.np.yaml` and this file still to clean up.
 
 ### area51nas1 hardware migration — done (2026-11-15)
@@ -482,8 +497,9 @@ already public via this repo). CAA allows only Let's Encrypt.
 - New hardware took over the `area51nas1` hostname and production VIP
   `192.168.30.9`. It runs **TrueNAS 25.10.8 "Goldeye"**.
 - The original box was renamed `area51nas2` and moved to `192.168.30.8` — it
-  is now the backup/bench-test NAS, pending hardware diagnosis/repair. It
-  still runs **TrueNAS 25.04.2.6** (see the Goldeye UI-removal gotcha below —
+  is now the backup/bench-test NAS. Its lockups may be fixed (2026-12-29:
+  old video card removed, CPU replaced with a Ryzen 3 2200G APU) — not yet
+  proven by a long clean uptime. It still runs **TrueNAS 25.04.2.6** (see the Goldeye UI-removal gotcha below —
   the two hosts' Certificates/Credentials pages look different because of
   this version gap, not a config error).
 - Airflow's NFS shares were recreated fresh on the new host rather than
